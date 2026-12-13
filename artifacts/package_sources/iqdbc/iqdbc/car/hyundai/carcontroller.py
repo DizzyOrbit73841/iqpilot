@@ -153,7 +153,7 @@ class CarController(CarControllerBase):
 
     self.hyundai_jerk = HyundaiJerk()
     self.tucson_launch = None
-    if CP.carFingerprint == CAR.HYUNDAI_TUCSON_4TH_GEN:
+    if tucson_longitudinal.supports_tucson_tune(CP):
       self.tucson_launch = tucson_longitudinal.TucsonLaunch()
       self.hyundai_jerk.car_limits = tucson_longitudinal.jerk_limits
     self.speedCameraHapticEndFrame = 0

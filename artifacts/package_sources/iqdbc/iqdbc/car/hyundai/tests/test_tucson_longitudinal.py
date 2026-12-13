@@ -8,11 +8,11 @@ import pytest
 from iqdbc.car.hyundai import hyundaicanfd
 from iqdbc.car.hyundai.carcontroller import HyundaiJerk, LongCtrlState
 from iqdbc.car.hyundai.tucson_longitudinal import (
-  BRAKE_JERK, BUILD_JERK, CAP_2ND, CAP_ACCEL, CAP_SPEED, CAUGHT_UP, CROSS_JERK, EASE_JERK, EASE_SPEED, END_SPEED, FULL_SPEED, JERK_MAX,
+  BRAKE_JERK, BUILD_JERK, CAP_2ND, CAP_ACCEL, CAP_SPEED, CAUGHT_UP, CROSS_JERK, EASE_JERK, EASE_SPEED, END_SPEED, FULL_SPEED, HOLD_SPEED, JERK_MAX,
   LAUNCH_DT, LAUNCH_JERK, MAX_TIME, ONSET_JERK, ONSET_MIN_ACCEL, ONSET_MIN_SPEED, RELEASE_JERK, START_SPEED, TRAIL, TucsonLaunch, first_gear_cap,
-  jerk_limits, second_gear_cap,
+  jerk_limits, second_gear_cap, supports_tucson_tune,
 )
-from iqdbc.car.hyundai.values import HyundaiFlags
+from iqdbc.car.hyundai.values import CAR, HyundaiFlags
 
 CAP_START, CAP_SHIFT = CAP_ACCEL
 CANFD = SimpleNamespace(flags=int(HyundaiFlags.CANFD))
@@ -48,20 +48,32 @@ def test_caps_rise_with_speed():
   assert first_gear_cap(0.0) == CAP_START and first_gear_cap(CAP_SPEED[1] + 1.0) == CAP_SHIFT
   assert first_gear_cap(sum(CAP_SPEED) / 2) == pytest.approx((CAP_START + CAP_SHIFT) / 2)
   assert second_gear_cap(EASE_SPEED - 1.0, 2.0) == pytest.approx(CAP_2ND) and second_gear_cap(FULL_SPEED + 1.0, 2.0) == pytest.approx(2.0)
-  assert second_gear_cap((EASE_SPEED + FULL_SPEED) / 2, 2.0) == pytest.approx((CAP_2ND + 2.0) / 2)
+  assert second_gear_cap((HOLD_SPEED + FULL_SPEED) / 2, 2.0) == pytest.approx((CAP_2ND + 2.0) / 2)
   assert second_gear_cap(EASE_SPEED + 0.5, 1.3) == 1.3   # a request under CAP_2ND is the cap
   for cap in (first_gear_cap, lambda v: second_gear_cap(v, 2.2)):
     assert np.all(np.diff([cap(v) for v in np.linspace(0.0, FULL_SPEED + 1.0, 80)]) >= -1e-12)
   assert CAP_2ND >= first_gear_cap(EASE_SPEED) - 1e-9 and FULL_SPEED < END_SPEED
 
 
-def test_holds_through_the_shift_then_rises_with_speed_and_ends_when_caught_up():
-  seq = [(2.0, 0.0)] * 100 + [(2.0, EASE_SPEED + 0.05)] * 100 + [(2.0, EASE_SPEED + 0.05 + 0.02 * k) for k in range(1, 200)]
+def test_launch_v5_holds_past_the_second_shift_and_never_raises_the_v4_cap():
+  assert (EASE_SPEED, CAP_2ND, HOLD_SPEED, FULL_SPEED, END_SPEED) == (2.45, 1.65, 7.4, 8.3, 8.7)
+  for accel in (1.3, 1.65, 2.0, 2.5):
+    for speed in (EASE_SPEED, 3.0, 6.25, 6.7, HOLD_SPEED):
+      assert second_gear_cap(speed, accel) == min(accel, CAP_2ND)
+    for speed in np.linspace(EASE_SPEED, END_SPEED, 100):
+      v4_cap = np.interp(speed, [2.45, 6.25], [min(accel, 1.7), accel])
+      assert second_gear_cap(speed, accel) <= v4_cap + 1e-9
+    assert second_gear_cap(FULL_SPEED, accel) == accel
+
+
+def test_holds_through_both_shifts_then_rises_with_speed_and_ends_when_caught_up():
+  seq = [(2.0, 0.0)] * 100 + [(2.0, EASE_SPEED + 0.05)] * 100 + [(2.0, EASE_SPEED + 0.05 + 0.035 * k) for k in range(1, 200)]
   out = run(seq)
   values = np.array([o[0] for o in out])
   assert values[99] == pytest.approx(CAP_START) and out[100][1] == EASE_JERK
   assert np.all(np.diff(values[99:200]) <= EASE_JERK * LAUNCH_DT + 1e-9)
-  assert values[199] == pytest.approx(second_gear_cap(EASE_SPEED + 0.05, 2.0), abs=1e-6) and values[199] < 1.8
+  hold_end = next(i for i, (_, speed) in enumerate(seq) if speed > HOLD_SPEED)
+  assert np.allclose(values[199:hold_end], CAP_2ND)
   ended = next(i for i in range(200, len(out)) if not out[i][3])
   assert values[ended - 1] >= 2.0 - CAUGHT_UP - 1e-9 and seq[ended][1] <= FULL_SPEED + 0.1
   assert all(values[i] <= second_gear_cap(seq[i][1], 2.0) + 1e-9 for i in range(200, ended))
@@ -192,3 +204,20 @@ def test_the_raw_request_follows_the_value_only_while_a_launch_is_shaped():
   assert value == pytest.approx(1.2) and msg["aReqRaw"] == value                 # capped, and raw follows the value
   msg, value = send(jerk, 0.8, 0.79, Car())
   assert value == pytest.approx(0.8) and msg["aReqRaw"] == value                 # a request under the cap is never exceeded
+
+
+def test_only_the_recorded_tucson_layout_with_longitudinal_control_qualifies():
+  cp = SimpleNamespace(carFingerprint=CAR.HYUNDAI_TUCSON_4TH_GEN, flags=8206, openpilotLongitudinalControl=True)
+  assert supports_tucson_tune(cp)
+  cp.flags |= int(HyundaiFlags.CANFD_SPAS2_BLINKERS)
+  assert supports_tucson_tune(cp)
+  for flag in (HyundaiFlags.CANFD, HyundaiFlags.CANFD_ALT_GEARS, HyundaiFlags.CANFD_CAMERA_SCC, HyundaiFlags.CANFD_ALT_BUTTONS,
+               HyundaiFlags.CANFD_HDA2, HyundaiFlags.HYBRID, HyundaiFlags.EV, HyundaiFlags.FCEV, HyundaiFlags.CANFD_ALT_GEARS_2):
+    cp.flags = 8206 ^ int(flag)
+    assert not supports_tucson_tune(cp)
+  cp.flags = 8206
+  cp.openpilotLongitudinalControl = False
+  assert not supports_tucson_tune(cp)
+  cp.openpilotLongitudinalControl = True
+  cp.carFingerprint = CAR.HYUNDAI_SONATA
+  assert not supports_tucson_tune(cp)

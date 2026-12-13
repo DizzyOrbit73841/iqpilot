@@ -1,5 +1,16 @@
 import numpy as np
 
+from iqdbc.car.hyundai.values import CAR, HyundaiFlags
+
+TUCSON_FLAGS = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_ALT_BUTTONS | HyundaiFlags.CANFD_ALT_GEARS
+
+
+def supports_tucson_tune(cp) -> bool:
+  """Limit the longitudinal tune to the recorded gasoline layout, with or without the optional signal sender."""
+  return (cp.carFingerprint == CAR.HYUNDAI_TUCSON_4TH_GEN and cp.openpilotLongitudinalControl
+          and int(cp.flags) & ~int(HyundaiFlags.CANFD_SPAS2_BLINKERS) == int(TUCSON_FLAGS))
+
+
 # 4th-gen Tucson (gas, camera SCC). The car lets go about 1.25 s after the request turns positive, then gives about
 # 1.6x aReqValue in 1st gear and 0.95-1.15x in 2nd; the gearbox shifts 1-2 at about 6.8 mph.
 RELEASE_JERK = 2.5   # m/s^3 while aReqValue is still braking: lets go of the hold without a step
@@ -8,10 +19,11 @@ EASE_JERK = 1.0      # m/s^3 from EASE_SPEED on
 CAP_SPEED = [1.3, 2.7]  # m/s (3, 6 mph)
 CAP_ACCEL = [1.2, 1.7]  # m/s^2: 1st-gear cap on aReqValue
 EASE_SPEED = 2.45    # m/s (5.5 mph): from here the 2nd-gear cap applies, ahead of the 1-2 shift
-CAP_2ND = 1.7        # m/s^2 at EASE_SPEED and through the shift
-FULL_SPEED = 6.25    # m/s (14 mph): the cap has risen to the full request
+CAP_2ND = 1.65       # m/s^2 from EASE_SPEED through 2nd gear
+HOLD_SPEED = 7.4     # m/s (16.6 mph): keep the cap steady past the 2-3 shift at about 15 mph
+FULL_SPEED = 8.3     # m/s (18.6 mph): the cap has risen to the full request
 START_SPEED = 0.3    # m/s: a launch starts at rest
-END_SPEED = 6.7      # m/s (15 mph)
+END_SPEED = 8.7      # m/s (19.5 mph)
 MAX_TIME = 8.0       # s
 CAUGHT_UP = 0.05     # m/s^2
 LAUNCH_DT = 0.02     # the SCC message is sent at 50 Hz
@@ -54,7 +66,7 @@ def first_gear_cap(v_ego: float) -> float:
 
 
 def second_gear_cap(v_ego: float, accel: float) -> float:
-  return float(np.interp(v_ego, [EASE_SPEED, FULL_SPEED], [min(accel, CAP_2ND), accel]))
+  return float(np.interp(v_ego, [HOLD_SPEED, FULL_SPEED], [min(accel, CAP_2ND), accel]))
 
 
 class TucsonLaunch:
