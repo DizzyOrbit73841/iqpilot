@@ -130,6 +130,7 @@ def test_planner_latches_model_limit_after_cruise_update(monkeypatch, e2e, a_mod
   planner.speed_comfort = False
   planner.pickup = None
   planner.stop_point = None
+  planner.tucson_replay = None
   planner.accel_boost = AccelBoost(True, DT_MDL)
   planner.distance_control = SimpleNamespace(enabled=False, update=lambda *args, **kwargs: kwargs["a_model"])
   planner.is_e2e = lambda sm: e2e

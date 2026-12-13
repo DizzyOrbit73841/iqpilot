@@ -24,6 +24,7 @@ from iqpilot.selfdrive.controls.lib.e2e_distance_controller import E2EDistanceCo
 from iqpilot.selfdrive.controls.lib.stop_offset import CONTROLLER_VERSION, LeadStopTargets, StopFrame, StopOffset, StopOffsetPlan
 from iqpilot.selfdrive.controls.lib.speed_comfort import PickupLimiter, cruise_shape, uses_speed_comfort
 from iqpilot.selfdrive.controls.lib.stop_point import StopPoint, plan_stop_distance, uses_stop_point
+from iqpilot.selfdrive.controls.lib.tucson_replay import TucsonProfile, TucsonReplay
 
 A_CRUISE_MAX_VALS = [2.0, 1.6, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
@@ -130,7 +131,7 @@ def get_accel_candidates(e2e, has_lead, mpc_candidate, cruise_candidate, e2e_can
 
 
 class LongitudinalPlanner(LongitudinalPlannerIQ):
-  def __init__(self, CP, CP_IQ, init_v=0.0, init_a=0.0, dt=DT_MDL, *, stop_offset_m=None):
+  def __init__(self, CP, CP_IQ, init_v=0.0, init_a=0.0, dt=DT_MDL, *, stop_offset_m=None, tucson_profile=TucsonProfile.BASE):
     self.CP = CP
     self.stopping_speed = CP_IQ.longitudinalStoppingSpeedOverride or DEFAULT_STOPPING_SPEED
     self.mpc = LongitudinalMpc(dt=dt)
@@ -150,6 +151,7 @@ class LongitudinalPlanner(LongitudinalPlannerIQ):
     self.speed_comfort = uses_speed_comfort(CP)
     self.pickup = PickupLimiter(dt) if self.speed_comfort else None
     self.stop_point = StopPoint(dt) if uses_stop_point(CP) else None
+    self.tucson_replay = TucsonReplay.for_profile(CP, dt, tucson_profile)
     try:
       distance_control_enabled = Params().get_bool("IQE2EDistanceControl")
     except UnknownKeyName:
@@ -174,6 +176,9 @@ class LongitudinalPlanner(LongitudinalPlannerIQ):
   def update_stop_offset(self, sm, reset_state):
     cs = sm['carState']
     offset = max(self.custom_stop_distance.distance, 0.0)
+    replay = self.tucson_replay
+    if replay is not None and (not self.custom_stop_distance.valid or offset != self.stop_offset.offset):
+      replay.reset()
     if not self.custom_stop_distance.valid:
       self.stop_offset.reset()
       self.lead_stops.reset()
@@ -191,6 +196,8 @@ class LongitudinalPlanner(LongitudinalPlannerIQ):
       radar_fresh = (sm.valid['radarState'] and sm.alive['radarState']
                      and 0.0 <= now - sm.logMonoTime['radarState'] * 1e-9 <= 0.2)
     elapsed = self.dt if self.stop_time is None else now - self.stop_time
+    if replay is not None:
+      replay.prepare(sm, elapsed)
     if not 0.0 <= elapsed <= 0.2:
       self.stop_offset.reset()
       self.lead_stops.reset()
@@ -207,6 +214,8 @@ class LongitudinalPlanner(LongitudinalPlannerIQ):
     else:
       self.lead_stops.reset()
       targets = ()
+    if replay is not None:
+      targets = replay.adjust_targets(frame, sm, targets, active and not override and not self.fcw)
     self.stop_plan = self.stop_offset.update(frame, targets)
 
   @staticmethod
@@ -327,6 +336,9 @@ class LongitudinalPlanner(LongitudinalPlannerIQ):
       should_stop=output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop or self.forcing_stop or self.stop_plan.active,
       fcw=self.fcw, allow_throttle=self.allow_throttle, lateral_accel=lateral_accel,
     )
+
+    if self.tucson_replay is not None:
+      output_a_target_e2e = self.tucson_replay.adjust_model(sm, output_a_target_e2e, e2e and not self.fcw)
 
     candidates = get_accel_candidates(
       e2e,
