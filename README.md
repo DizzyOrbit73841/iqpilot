@@ -1,3 +1,11 @@
+# IQ.Pilot for the fourth-generation Tucson
+
+**Personal development branch for offline evaluation.** The `tucson` branch combines eight IQ review branches, launch v5 and four selectable braking experiments. It has no installer or vehicle release. The installation instructions below belong to upstream IQ.Pilot.
+
+[Read the Tucson patch list, test results and maintenance guide](tucson/README.md) · [License](LICENSE)
+
+---
+
 # IQ.Pilot:
 
 
